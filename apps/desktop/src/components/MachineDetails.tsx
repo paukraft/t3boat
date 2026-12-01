@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useMachineDetails, useLatestThread } from "../api";
+import { call, errorText, useMachineDetails, useLatestThread } from "../api";
 import type { MachineDetails as Details, LocalProject, MachineLogin, MachineView, Size } from "../types";
 import {
   ACTIONS,
@@ -83,7 +83,7 @@ export function MachineDetails({
         <Glance m={m} size={sizeOf(sizes, m.size)} d={d} />
         {gone ? null : <Power m={m} busy={busy} onAction={onAction} />}
         <Agents m={m} busy={busy} onLogin={onLogin} onCancelLogin={onCancelLogin} />
-        <Connect m={m} busy={busy} onLogin={onLogin} onCancelLogin={onCancelLogin} />
+        <Connect m={m} busy={busy} onLogin={onLogin} onCancelLogin={onCancelLogin} onError={onError} />
         <Projects m={m} pickProject={pickProject} onAddProject={onAddProject} />
         <MachineMore
           m={m}
@@ -360,8 +360,9 @@ function Agents({ m, busy, onLogin, onCancelLogin }: LoginProps) {
   );
 }
 
-/** T3 Connect: the user's phone or a browser reach the machine with their T3 account. */
-function Connect({ m, busy, onLogin, onCancelLogin }: LoginProps) {
+/** T3 Connect: the user's phone or a browser reach the machine with their T3 account. Or T3 Code
+ *  on another computer pairs through this one (Tailscale Serve), so its use wakes the machine. */
+function Connect({ m, busy, onLogin, onCancelLogin, onError }: LoginProps & { onError: (text: string) => void }) {
   return (
     <Section title="other devices">
       <ul className="lines">
@@ -388,8 +389,49 @@ function Connect({ m, busy, onLogin, onCancelLogin }: LoginProps) {
             <span className="line-main line-dim">T3 Code on your phone or in a browser, with your T3 account</span>
           </li>
         )}
+        <li className="line">
+          <span className="line-main">Through this computer</span>
+          <CopyPairingLink m={m} onError={onError} />
+        </li>
+        <li className="line">
+          <span className="line-main line-dim">T3 Code on another computer on your tailnet; using it wakes the machine</span>
+        </li>
       </ul>
     </Section>
+  );
+}
+
+/** Copies a one-time link to open on the other computer. The ClipboardItem takes the pending link,
+ *  so the copy still counts as part of the click once the link arrives (WebKit requires that). */
+function CopyPairingLink({ m, onError }: { m: MachineView; onError: (text: string) => void }) {
+  const [state, setState] = useState<"idle" | "busy" | "copied">("idle");
+  useEffect(() => {
+    if (state !== "copied") return;
+    const t = setTimeout(() => setState("idle"), 4000);
+    return () => clearTimeout(t);
+  }, [state]);
+
+  const copy = () => {
+    setState("busy");
+    const link = call("pairing_link", { id: m.id }).then((l) => new Blob([l], { type: "text/plain" }));
+    navigator.clipboard
+      .write([new ClipboardItem({ "text/plain": link })])
+      .then(() => setState("copied"))
+      .catch(async (e) => {
+        setState("idle");
+        // the link's own error says what to set up; else the clipboard refused
+        onError(await link.then(() => errorText(e), errorText));
+      });
+  };
+
+  return state === "copied" ? (
+    <span className="line-ok" title="Open it on the other computer within 15 minutes">
+      <Icon name="check" size={10} /> copied
+    </span>
+  ) : (
+    <button className="btn btn-sm btn-outline" disabled={state === "busy" || m.state === "missing"} onClick={copy}>
+      {state === "busy" ? <Dots /> : "Copy link"}
+    </button>
   );
 }
 

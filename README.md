@@ -18,6 +18,7 @@ Chat in T3 Code as usual. A message to a sleeping machine wakes it; running work
 - Add projects the way T3 Code's "Add to another machine" does, `.env` files included
 - Sign Claude Code or Codex in on a machine with their own login
 - T3 Connect, to reach a machine from your phone or browser
+- T3 Code on your other computers through this one over Tailscale, waking the machine as here
 - Cost per machine, today and this month
 - An MCP server, so agents on your computer can manage machines
 
@@ -56,6 +57,8 @@ Please build and install t3boat (https://github.com/paukraft/t3boat) on my compu
 3. Work in T3 Code as usual. Push or open a PR from the machine.
 
 To let Claude Code or Codex on your computer manage machines, click "Add" next to them in t3boat's settings.
+
+To use a machine from T3 Code on another computer on your tailnet, click "Copy link" under "other devices" in its details and open the link there. The first time, t3boat asks you to run one `tailscale serve` command on this computer. Remove any direct entry for the machine on the other computer first (T3 Code → Settings → Environments). Unlike T3 Connect, using it from there wakes the machine.
 
 ## Development
 

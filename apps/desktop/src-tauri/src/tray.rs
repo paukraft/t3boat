@@ -455,6 +455,14 @@ async fn pair_machine(ui: State<'_, Ui>, id: String) -> Res {
     app.pair(&machine).map_err(err)
 }
 
+/// A one-time link that adds the machine to T3 Code on another device, through Tailscale Serve.
+#[tauri::command]
+async fn pairing_link(ui: State<'_, Ui>, id: String) -> Res<String> {
+    let app = ui.app()?;
+    let machine = app.machine(&id).map_err(err)?;
+    app.pair_elsewhere(&machine).await.map_err(err)
+}
+
 /// The id of the thread "Open" goes to; never wakes the machine.
 #[tauri::command]
 async fn latest_thread(ui: State<'_, Ui>, id: String) -> Res<Option<String>> {
@@ -620,6 +628,7 @@ pub fn run() {
             sleep_machine,
             open_machine,
             pair_machine,
+            pairing_link,
             delete_machine,
             resize_machine,
             keep_awake,
