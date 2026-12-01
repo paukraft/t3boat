@@ -329,6 +329,12 @@ function create(): MockBackend {
       patch(id, { paired: true });
     },
 
+    async pairing_link({ id }) {
+      find(id);
+      await wait(600);
+      return "t3code://pair?pairingUrl=https%3A%2F%2Fmac.tail1234.ts.net%3A47731%2Fpair%23token%3Dmock";
+    },
+
     async delete_machine({ id, discard }) {
       if (find(id).state === "working" && !discard) {
         await wait(400);

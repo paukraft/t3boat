@@ -77,6 +77,7 @@ enum Call {
     SetAutoSleep { machine: String, on: bool },
     OpenInT3 { machine: String },
     AddToT3 { machine: String },
+    PairingLink { machine: String },
     DeleteMachine {
         machine: String,
         #[serde(default)]
@@ -305,6 +306,14 @@ fn tool_list() -> Value {
             &["machine"],
         ),
         tool(
+            "pairing_link",
+            "Returns a one-time link (15 minutes) that adds this machine to T3 Code on another device, \
+             through this computer's Tailscale Serve address, so that device wakes it too. The user \
+             opens it there. Fails with the command to run if Tailscale Serve isn't set up.",
+            json!({ "machine": machine }),
+            &["machine"],
+        ),
+        tool(
             "delete_machine",
             "Permanently deletes a machine and everything on it, including work not pushed anywhere. Ask \
              the user first. Refuses while an agent or build is working there; `discard: true` deletes \
@@ -433,6 +442,7 @@ async fn run(app: &Arc<App>, call: Call) -> Result<String> {
             app.pair(&m)?;
             format!("T3 Code now asks the user to add {}; tell them to confirm.", m.record().name)
         }
+        Call::PairingLink { machine } => app.pair_elsewhere(&*app.machine(&machine)?).await?,
         Call::DeleteMachine { machine, discard } => {
             let m = app.machine(&machine)?;
             let record = m.record();
@@ -567,7 +577,7 @@ mod tests {
     async fn lists_tools_and_rejects_unknown_methods() {
         let tools = rpc("tools/list", json!({})).await["result"]["tools"].clone();
         let names: Vec<&str> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 16);
         assert!(names.contains(&"sign_in_agent") && names.contains(&"delete_machine"));
         assert_eq!(rpc("ping", json!({})).await["result"], json!({}));
         assert_eq!(rpc("resources/list", json!({})).await["error"]["code"], -32601);

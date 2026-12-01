@@ -69,14 +69,19 @@ pub async fn serve(machine: Arc<MachineRuntime>) -> Result<()> {
 }
 
 /// Web pages can reach 127.0.0.1 too, through DNS rebinding; only requests addressed to this
-/// computer by name are T3 Code's.
+/// computer by name are T3 Code's. Tailnet names (`*.ts.net`) are let in too, so other devices
+/// can reach the proxy through Tailscale Serve, which keeps the tailnet name as `Host`.
 async fn local_host_only(req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
-    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
-    if !matches!(name, "localhost" | "127.0.0.1" | "[::1]") {
+    if !allowed_host(host) {
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(req).await
+}
+
+fn allowed_host(host: &str) -> bool {
+    let name = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]") || name.ends_with(".ts.net")
 }
 
 /// The renderer runs at `t3code://app`; the real server allows any origin, so does the proxy.
@@ -428,4 +433,17 @@ async fn wake(m: &MachineRuntime, allowed: bool, why: &str) -> Result<(), Respon
     m.wake_for_request(why)
         .await
         .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, crate::boat::plain(&e)).into_response())
+}
+
+#[cfg(test)]
+mod host_tests {
+    #[test]
+    fn allows_loopback_and_tailnet_names_only() {
+        for ok in ["localhost:47731", "127.0.0.1:47731", "[::1]:47731", "mini.tail1234.ts.net:47731"] {
+            assert!(super::allowed_host(ok), "{ok}");
+        }
+        for bad in ["", "evil.example:47731", "localhost.evil.example", "ts.net.evil.example", "evil.ts.network"] {
+            assert!(!super::allowed_host(bad), "{bad}");
+        }
+    }
 }

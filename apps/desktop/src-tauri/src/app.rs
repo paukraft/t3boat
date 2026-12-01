@@ -647,9 +647,15 @@ impl App {
 
     /// Opens T3 Code's own "add backend" confirmation for this machine.
     pub fn pair(&self, machine: &MachineRuntime) -> Result<()> {
-        let code = machine.auth.new_pairing_code();
-        let pairing_url = format!("http://localhost:{}/pair#token={code}", machine.record().local_port);
-        open_url(&format!("t3code://pair?pairingUrl={}", urlencoding::encode(&pairing_url)))
+        let base_url = format!("http://localhost:{}", machine.record().local_port);
+        open_url(&pairing_link(machine, &base_url))
+    }
+
+    /// A link that adds this machine to T3 Code on another device, through this computer's
+    /// Tailscale Serve address for its proxy, so that device wakes it too. One-time, like `pair`'s.
+    pub async fn pair_elsewhere(&self, machine: &MachineRuntime) -> Result<String> {
+        let base_url = crate::tailscale::serve_url(machine.record().local_port).await?;
+        Ok(pairing_link(machine, &base_url))
     }
 
     /// Refuses while work runs on the machine, unless `discard`. T3 Code offers no way to remove
@@ -997,6 +1003,13 @@ fn human_secs(s: u64) -> String {
         (_, 0..60) => format!("{m}m"),
         _ => format!("{}h {}m", m / 60, m % 60),
     }
+}
+
+/// T3 Code's `t3code://pair` link to the machine's proxy at `base_url`. Replaces any unredeemed code.
+fn pairing_link(machine: &MachineRuntime, base_url: &str) -> String {
+    let code = machine.auth.new_pairing_code();
+    let pairing_url = format!("{base_url}/pair#token={code}");
+    format!("t3code://pair?pairingUrl={}", urlencoding::encode(&pairing_url))
 }
 
 /// On Linux through GLib, as `gio open` does: `xdg-open` outside GNOME and KDE takes a scheme

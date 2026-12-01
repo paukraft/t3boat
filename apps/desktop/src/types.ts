@@ -118,6 +118,7 @@ export interface Commands {
   sleep_machine: [{ id: string }, void];
   open_machine: [{ id: string; thread?: string }, void];
   pair_machine: [{ id: string }, void];
+  pairing_link: [{ id: string }, string]; // one-time t3code://pair link for T3 Code on another device, through Tailscale Serve
   delete_machine: [{ id: string; discard?: boolean }, void];
   resize_machine: [{ id: string; size: string }, void];
   keep_awake: [{ id: string; minutes: number | null }, void]; // null: until stopped; 0: stop
