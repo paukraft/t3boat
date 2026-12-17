@@ -3,8 +3,9 @@
 
 use crate::boat::{Boat, Starts};
 use crate::machine::{provision, signin, Event, MachineRuntime, Power, Shared, WatchdogPhase};
+use crate::onecli::{self, Connection};
 use crate::proxy;
-use crate::store::{Doomed, Settings, Spend, State, Store};
+use crate::store::{Doomed, OnecliLink, OnecliUse, Settings, Spend, State, Store};
 use crate::t3desktop::T3Desktop;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
@@ -95,6 +96,33 @@ pub struct MachineView {
     pub waiting: bool,
     /// T3 Connect is on: other devices reach it with the user's T3 account.
     pub connect: bool,
+    /// How it stands with OneCLI; none while it is not on OneCLI.
+    pub onecli: Option<OnecliStatus>,
+}
+
+/// A machine put on OneCLI: Claude there runs through a OneCLI agent session.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnecliStatus {
+    pub state: crate::machine::onecli::OnecliState,
+    /// Why the last try to attach or extend its session failed, in plain words.
+    pub error: Option<String>,
+}
+
+/// OneCLI as Settings shows it.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnecliView {
+    /// Its command line tool is on this computer.
+    pub installed: bool,
+    /// Who the tool is signed in as; none while it is signed out.
+    pub account: Option<onecli::Account>,
+    /// The vaults that sign-in reaches.
+    pub vaults: Vec<onecli::Vault>,
+    /// The vault machines get their agent sessions on; none while OneCLI is not connected.
+    pub connected: Option<OnecliLink>,
+    /// Why OneCLI couldn't be asked, in plain words.
+    pub error: Option<String>,
 }
 
 /// `detail` as `template` with `{left}` filled in: the time left until `ends_at` (unix ms).
@@ -197,6 +225,12 @@ pub struct App {
     reaper: Notify,
     /// Polls Boat now: a machine was added.
     power_poll: Notify,
+    /// One OneCLI browser sign-in at a time.
+    onecli_signing_in: tokio::sync::Mutex<()>,
+    /// Its page and code, while it waits to be confirmed.
+    onecli_sign_in: Mutex<Option<onecli::SignIn>>,
+    /// The user gave it up.
+    onecli_sign_in_cancel: Notify,
 }
 
 impl App {
@@ -216,6 +250,9 @@ impl App {
             .chain(sandboxes)
             .filter(|d| !state.machines.iter().any(|m| d.sandbox.as_ref() == Some(&m.sandbox_id)))
             .collect();
+        // A machine saved meanwhile owns its OneCLI session too.
+        let held = |id: &String| state.machines.iter().filter_map(|m| m.onecli.as_ref()?.session.as_ref()).any(|s| s.id == *id);
+        let ended_sessions = state.ended_sessions.iter().filter(|id| !held(id)).cloned().collect();
         let shared = Arc::new(Shared {
             boat,
             t3: t3.with_token_file(data_dir.join("t3-token")),
@@ -228,6 +265,7 @@ impl App {
                 .build()?,
             saving: Mutex::new(HashSet::new()),
             costs_stale: Notify::new(),
+            onecli: Connection::new(state.onecli.clone(), ended_sessions),
         });
         let app = Arc::new(Self {
             shared,
@@ -242,11 +280,15 @@ impl App {
             doomed: Mutex::new(doomed),
             reaper: Notify::new(),
             power_poll: Notify::new(),
+            onecli_signing_in: tokio::sync::Mutex::new(()),
+            onecli_sign_in: Mutex::new(None),
+            onecli_sign_in_cancel: Notify::new(),
         });
         for record in state.machines {
             app.spawn(app.runtime(record));
         }
         tokio::spawn(app.clone().reap());
+        tokio::spawn(app.clone().end_sessions());
         tokio::spawn(app.clone().follow_power());
         tokio::spawn(app.clone().follow_costs());
         Ok(app)
@@ -491,6 +533,9 @@ impl App {
         // One lock at a time: a guard in a field initializer would live until the end of the `let`.
         let spend = self.spend.lock().unwrap().clone();
         let retired_ports = self.retired_ports.lock().unwrap().clone();
+        // OneCLI sessions still starting, read before the machines they move to: see
+        // `Connection::unrecorded`. Saved as ones to end, as a create's sandbox is.
+        let starting = self.shared.onecli.unrecorded();
         // In this order: a sandbox moves from `creating` to a machine or `doomed`, and from a
         // machine to `doomed`, each added before it leaves, so a racing save sees it in one or
         // both, never neither. `App::new` gives "both" to the machine. A create still running is
@@ -498,12 +543,20 @@ impl App {
         let creating: Vec<Doomed> = self.creating.lock().unwrap().iter().filter_map(Creating::doomed).collect();
         let machines = self.machines().iter().map(|m| m.record()).collect();
         let doomed = self.doomed.lock().unwrap().iter().cloned().chain(creating).collect();
+        let mut ended_sessions = self.shared.onecli.ending();
+        for id in starting {
+            if !ended_sessions.contains(&id) {
+                ended_sessions.push(id);
+            }
+        }
         let state = State {
             machines,
             settings: self.settings(),
             spend,
             retired_ports,
             doomed,
+            onecli: self.shared.onecli.link(),
+            ended_sessions,
             pending_sandboxes: Vec::new(),
         };
         if let Err(e) = self.store.save(&state) {
@@ -554,8 +607,15 @@ impl App {
         self.shared.changed();
     }
 
-    /// Creates a machine, then adds this computer's T3 projects `projects` (ids) to it.
-    pub async fn create_machine(self: &Arc<Self>, name: &str, size: &str, projects: Vec<String>) -> Result<Arc<MachineRuntime>> {
+    /// Creates a machine, then adds this computer's T3 projects `projects` (ids) to it. While
+    /// OneCLI is connected the machine is put on it, unless `onecli` says no.
+    pub async fn create_machine(
+        self: &Arc<Self>,
+        name: &str,
+        size: &str,
+        projects: Vec<String>,
+        onecli: Option<bool>,
+    ) -> Result<Arc<MachineRuntime>> {
         if !valid_name(name) {
             bail!("machine names are 1-32 lowercase letters, digits or dashes, starting with a letter or digit");
         }
@@ -563,7 +623,7 @@ impl App {
         self.shared.changed();
         let result = async {
             let version = self.shared.t3.version().await?;
-            let record = provision::create(
+            let mut record = provision::create(
                 &self.shared.boat,
                 name,
                 size,
@@ -573,11 +633,20 @@ impl App {
                 |step| self.set_creating_step(name, step),
             )
             .await?;
+            if onecli.unwrap_or(true) && self.shared.onecli.link().is_some() {
+                record.onecli = Some(OnecliUse::default());
+            }
             let machine = self.runtime(record);
             // Before pairing: T3 Code's onboarding needs the descriptor and session right away.
             // On failure the machine's loop primes it again.
             if let Err(e) = machine.prime().await {
                 tracing::warn!("priming {}: {e:#}", machine.id());
+            }
+            if machine.record().onecli.is_some() {
+                // Before pairing too: T3 Code first meets the machine with Claude signed in. A
+                // failure is told and never the create's: the machine's loop tries again.
+                self.set_creating_step(name, "Connecting Claude to OneCLI");
+                let _ = machine.keep_onecli().await;
             }
             self.spawn(machine.clone());
             self.power_poll.notify_one();
@@ -670,6 +739,11 @@ impl App {
             machine.record()
         };
         let id = record.id.as_str();
+        // Its OneCLI session is over with it: ended until OneCLI confirms, and given up before
+        // the machine leaves the saved state.
+        if let Some(session) = record.onecli.as_ref().and_then(|on| on.session.as_ref()) {
+            self.shared.onecli.end_later(&session.id);
+        }
         // The reaper deletes them on Boat, saved with the state below, until Boat confirms each
         // gone. The snapshot exists only if the machine ever slept with this app's watchdog.
         let snapshot = provision::snapshot_name(&record.name, &record.id);
@@ -722,6 +796,7 @@ impl App {
                 keep_awake_forever: false,
                 waiting: false,
                 connect: false,
+                onecli: None,
             });
         }
         views
@@ -894,6 +969,176 @@ impl App {
     }
 }
 
+/// OneCLI: Claude on a machine runs through a OneCLI agent session, so the machine holds the
+/// session's token and no key of the user's (`machine::onecli`).
+impl App {
+    /// OneCLI as Settings shows it. Asks the user's CLI, which asks OneCLI.
+    pub async fn onecli(&self) -> OnecliView {
+        let mut view = OnecliView { connected: self.shared.onecli.link(), ..OnecliView::default() };
+        let Ok(cli) = self.shared.onecli.cli() else {
+            return view;
+        };
+        view.installed = true;
+        match cli.account().await {
+            Ok(Some(account)) => {
+                view.account = Some(account);
+                match cli.vaults().await {
+                    Ok(vaults) => view.vaults = vaults,
+                    Err(e) => view.error = Some(onecli::plain(&e)),
+                }
+            }
+            Ok(None) => {}
+            Err(e) => view.error = Some(onecli::plain(&e)),
+        }
+        view
+    }
+
+    /// Connects OneCLI on `vault` (its id or name; none: the only one the sign-in reaches).
+    /// Machines created from now on are put on it. With another vault connected before, the
+    /// machines on OneCLI move to this one as they run.
+    pub async fn connect_onecli(&self, vault: Option<&str>) -> Result<OnecliLink> {
+        let cli = self.shared.onecli.cli()?;
+        let vaults = cli.vaults().await?;
+        let vault = match vault {
+            Some(v) => vaults
+                .iter()
+                .find(|x| x.id == v || x.name.eq_ignore_ascii_case(v))
+                .ok_or_else(|| anyhow!("your OneCLI sign-in reaches no vault {v}"))?,
+            None => match vaults.as_slice() {
+                [only] => only,
+                [] => bail!("your OneCLI sign-in reaches no vault"),
+                _ => bail!("choose one of your OneCLI vaults"),
+            },
+        };
+        let link = OnecliLink { vault: vault.id.clone(), vault_name: vault.name.clone() };
+        self.shared.onecli.set_link(Some(link.clone()));
+        self.shared.persist();
+        self.shared.changed();
+        Ok(link)
+    }
+
+    /// Disconnects OneCLI: every machine comes off it. Their sessions are ended at once, asleep
+    /// or not; a machine's settings are removed when it next runs. The CLI stays signed in: the
+    /// sign-in is the user's, and other tools' too.
+    pub async fn disconnect_onecli(&self) {
+        self.shared.onecli.set_link(None);
+        for machine in self.machines() {
+            machine.leave_onecli().await;
+        }
+        self.shared.persist();
+        self.shared.changed();
+    }
+
+    /// Runs OneCLI's browser sign-in: opens its page and resolves true once the user confirmed
+    /// there, which the CLI waits five minutes for, or false when it was cancelled. Meanwhile
+    /// `onecli_sign_in` has the code that page must show. Only for a CLI that is signed out:
+    /// signing in again would replace the device key the user already has. The key it asks for
+    /// may only start agent sessions. A page that cannot be opened ends it: the panel shows the
+    /// code, never the link, so the sign-in could only run out.
+    pub async fn sign_in_onecli(&self) -> Result<bool> {
+        let Ok(_one) = self.onecli_signing_in.try_lock() else {
+            bail!("a OneCLI sign-in already waits in the browser");
+        };
+        let cli = self.shared.onecli.cli()?;
+        if cli.account().await?.is_some() {
+            bail!("OneCLI is signed in already");
+        }
+        let (sign_in, pending) = cli.start_sign_in().await?;
+        if open_url(&sign_in.url).is_err() {
+            bail!("could not open OneCLI's sign-in page: run `onecli login` in a terminal instead");
+        }
+        /// Shown until it is confirmed or given up, or the call that waits on it is dropped.
+        struct Shown<'a>(&'a App);
+        impl Drop for Shown<'_> {
+            fn drop(&mut self) {
+                *self.0.onecli_sign_in.lock().unwrap() = None;
+                self.0.shared.changed();
+            }
+        }
+        *self.onecli_sign_in.lock().unwrap() = Some(sign_in);
+        let _shown = Shown(self);
+        self.shared.changed();
+        // Cancelled, the CLI that waits goes with its call.
+        tokio::select! {
+            confirmed = pending.wait() => confirmed.map(|()| true),
+            _ = self.onecli_sign_in_cancel.notified() => Ok(false),
+        }
+    }
+
+    /// Gives up the sign-in that waits in the browser: its call resolves false.
+    pub fn cancel_onecli_sign_in(&self) {
+        self.onecli_sign_in_cancel.notify_waiters();
+    }
+
+    /// Opens a vault's services page in the OneCLI dashboard.
+    pub async fn open_onecli_vault(&self, vault: &str) -> Result<()> {
+        let account = self.shared.onecli.cli()?.account().await?.context("OneCLI is signed out")?;
+        let dashboard = account.dashboard.context("this OneCLI sign-in has no dashboard t3boat knows")?;
+        open_url(&onecli::vault_services_url(&dashboard, vault))
+    }
+
+    /// Signs out of OneCLI: disconnects the vault first (every machine comes off it, its session
+    /// ended), then signs the CLI out when it is signed in.
+    pub async fn sign_out_onecli(&self) -> Result<()> {
+        if self.shared.onecli.link().is_some() {
+            self.disconnect_onecli().await;
+        }
+        let cli = self.shared.onecli.cli()?;
+        if cli.account().await?.is_some() {
+            cli.sign_out().await?;
+        }
+        self.shared.changed();
+        Ok(())
+    }
+
+    /// The sign-in that waits to be confirmed in the browser.
+    pub fn onecli_sign_in(&self) -> Option<onecli::SignIn> {
+        self.onecli_sign_in.lock().unwrap().clone()
+    }
+
+    /// Ends the OneCLI sessions given up until OneCLI confirms each over: one left live keeps
+    /// its token working until it runs out. The user is told once of one that stays pending.
+    async fn end_sessions(self: Arc<Self>) {
+        let mut failing: Option<(Instant, bool)> = None;
+        loop {
+            let mut failed = None;
+            for id in self.shared.onecli.ending() {
+                let ended = match self.shared.onecli.cli() {
+                    Ok(cli) => cli.end_session(&id).await,
+                    Err(e) => Err(e),
+                };
+                match ended {
+                    Ok(()) => {
+                        self.shared.onecli.ended(&id);
+                        self.shared.persist();
+                    }
+                    Err(e) => {
+                        tracing::warn!("ending OneCLI session {id}: {e:#}");
+                        failed = Some(onecli::plain(&e));
+                    }
+                }
+            }
+            let Some(why) = failed else {
+                failing = None;
+                self.shared.onecli.gave_up.notified().await;
+                continue;
+            };
+            let (since, told) = failing.get_or_insert((Instant::now(), false));
+            if !*told && since.elapsed() >= REAP_WARN {
+                *told = true;
+                self.shared.notify(
+                    "A OneCLI session couldn't be ended",
+                    format!("{why}\nt3boat keeps trying. It runs out by itself within 30 days; you can end it sooner in OneCLI."),
+                );
+            }
+            tokio::select! {
+                _ = self.shared.onecli.gave_up.notified() => {}
+                _ = tokio::time::sleep(REAP_RETRY) => {}
+            }
+        }
+    }
+}
+
 fn view(m: &MachineRuntime) -> MachineView {
     let r = m.record();
     let agents = m.cache.lock().unwrap().agents();
@@ -966,6 +1211,7 @@ fn view(m: &MachineRuntime) -> MachineView {
         keep_awake_forever: running_watchdog.is_some_and(|w| w.keep_awake_forever),
         waiting: running_watchdog.is_some_and(|w| w.waiting_threads > 0),
         connect: r.connect,
+        onecli: m.onecli_state().map(|(state, error)| OnecliStatus { state, error }),
     }
 }
 

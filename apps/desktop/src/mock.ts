@@ -2,18 +2,22 @@
 // URL params shape the starting state: ?setup=installBoat|signInBoat|installT3|starting
 // ?machines=0|many|<count>  ?busy=1  ?mcp=mixed (Claude Code added, Codex not installed)
 // ?projects=0|error (T3 Code has no projects with a remote / listing them fails)
+// ?onecli=signedOut|signIn|signedIn|device|vaults|manyVaults|noVault|connected|connectedSignedOut|connectedGone|error
+// (OneCLI in Settings: its tool signed out, a sign-in waiting with its code, signed in with one vault, signed in as a
+// device, with two vaults, with six, with none, connected with machines on it, connected and then signed out, connected
+// and then uninstalled, or not answering; left out, the tool is not installed)
 // ?ready=1 (a new machine comes up in T3 Code with its agents signed in and acme on it, as the website shows it)
 import type { Backend } from "./api";
 import { timeLapse } from "./pixel/clock";
-import type { CommandArgs, CommandName, LocalProject, MachineDetails, MachineProject, MachineView, Setup, UiState } from "./types";
+import type { CommandArgs, CommandName, LocalProject, MachineDetails, MachineProject, MachineView, OnecliLink, OnecliView, Setup, UiState } from "./types";
 
 const params = new URLSearchParams(location.search);
 
 type Seed = Omit<
   MachineView,
-  "wakeError" | "countdown" | "agents" | "needsSignIn" | "login" | "t3Version" | "projects" | "keepAwakeUntil" | "keepAwakeForever" | "waiting" | "connect"
+  "wakeError" | "countdown" | "agents" | "needsSignIn" | "login" | "t3Version" | "projects" | "keepAwakeUntil" | "keepAwakeForever" | "waiting" | "connect" | "onecli"
 > &
-  Partial<Pick<MachineView, "wakeError" | "countdown" | "agents" | "needsSignIn" | "projects" | "connect">>;
+  Partial<Pick<MachineView, "wakeError" | "countdown" | "agents" | "needsSignIn" | "projects" | "connect" | "onecli">>;
 /** T3's default Claude and Codex instances (those t3boat signs in), both signed in or neither. */
 const agents = (signedIn: boolean): Pick<MachineView, "agents" | "needsSignIn"> => ({
   agents: [
@@ -33,6 +37,7 @@ const machine = (m: Seed): MachineView => ({
   keepAwakeForever: false,
   waiting: false,
   connect: false,
+  onecli: null,
   ...m,
 });
 
@@ -59,6 +64,28 @@ const keptAwake = (endsAt: number) => ({
   detail: "Kept awake",
   countdown: { template: "Kept awake · {left} left", endsAt },
 });
+
+const ONECLI = params.get("onecli");
+const ONECLI_VAULTS = [
+  { id: "vlt_acme", name: "Acme", serviceCount: 4 },
+  { id: "vlt_side", name: "Side projects", serviceCount: 1 },
+  { id: "vlt_long", name: "Acme platform engineering shared staging", serviceCount: 12 },
+  { id: "vlt_data", name: "Data", serviceCount: 3 },
+  { id: "vlt_web", name: "Website", serviceCount: 2 },
+  { id: "vlt_dana", name: "Dana Cohen", serviceCount: 0 },
+];
+const ONECLI_LINK: OnecliLink = { vault: "vlt_acme", vaultName: "Acme" };
+const ONECLI_SIGN_IN = { code: "3f9a-01bc" };
+const ONECLI_CONNECTED = !!ONECLI?.startsWith("connected");
+/** While OneCLI is connected: one machine on it, one whose session was ended there, one that couldn't get its session. */
+const ONECLI_SEED: Record<string, MachineView["onecli"]> =
+  ONECLI_CONNECTED
+    ? {
+        sb_7f2a: { state: "on", error: null },
+        sb_e4d1: { state: "ended", error: null },
+        sb_19c0: { state: "pending", error: "You're signed out of OneCLI." },
+      }
+    : {};
 
 const seedMachines: MachineView[] = [
   // first: asleep until its T3 Code sends a turn
@@ -126,10 +153,12 @@ function seed(): UiState {
     setupBusy: params.get("busy") === "1",
     signInCode: params.get("busy") === "1" && params.get("setup") === "signInBoat" ? "XM22-RFXJ" : null,
     account: { identifier: "you@example.com", plan: "Pro" },
-    machines: structuredClone(machines),
+    machines: machines.map((x) => structuredClone({ ...x, onecli: ONECLI_SEED[x.id] ?? null })),
     costs: { today: 0.42, month: 12.8, startsToday: 3, startsLimit: 50 },
     settings: { startAtLogin: true },
     mcp: params.get("mcp") === "mixed" ? { claudeCode: true, codex: null } : { claudeCode: false, codex: false },
+    onecli: ONECLI_CONNECTED ? ONECLI_LINK : null,
+    onecliSignIn: ONECLI === "signIn" ? ONECLI_SIGN_IN : null,
     sizes: [
       { id: "small", spec: "2 vCPU · 4 GB", hourly: 0.018 },
       { id: "default", spec: "4 vCPU · 8 GB", hourly: 0.036 },
@@ -193,17 +222,39 @@ function create(): MockBackend {
     return true;
   };
 
+  /** What the OneCLI command line tool would answer. */
+  const onecli: Omit<OnecliView, "connected"> = {
+    installed: ONECLI !== null && ONECLI !== "connectedGone",
+    account:
+      !ONECLI || ["signedOut", "signIn", "error", "connectedSignedOut", "connectedGone"].includes(ONECLI)
+        ? null
+        : ONECLI === "device"
+          ? { email: null, organization: "Acme", device: "Dana's MacBook" }
+          : { email: "sam@acme.com", organization: "Acme", device: null },
+    vaults:
+      ONECLI === "manyVaults"
+        ? ONECLI_VAULTS
+        : ONECLI === "vaults"
+          ? ONECLI_VAULTS.slice(0, 2)
+          : ONECLI === "signedIn" || ONECLI === "device" || ONECLI === "connected"
+            ? ONECLI_VAULTS.slice(0, 1)
+            : [],
+    error: ONECLI === "error" ? "OneCLI didn't answer. Check your connection." : null,
+  };
+
   const setupOrder: Setup[] = ["installBoat", "signInBoat", "installT3", "ready"];
 
   const handlers: { [C in CommandName]: (a: CommandArgs<C>) => Promise<unknown> } = {
     get_state: async () => structuredClone(state),
 
-    async create_machine({ name, size, projects }) {
+    async create_machine({ name, size, projects, onecli }) {
       if (state.machines.some((m) => m.name === name)) throw `a machine called "${name}" already exists`;
       const row = machine({ id: "", name, size, state: "creating", detail: "Creating sandbox…", paired: false });
       state.machines = [...state.machines, row];
       emit();
       const steps = ["Creating sandbox…", "Installing T3 server…", "Starting T3 server…", "Asking T3 Code to add it…"];
+      const viaOnecli = !!state.onecli && onecli !== false;
+      if (viaOnecli) steps.push("Connecting Claude to OneCLI");
       for (const step of steps) {
         state.machines = state.machines.map((m) => (m.name === name ? { ...m, detail: step } : m));
         emit();
@@ -217,6 +268,7 @@ function create(): MockBackend {
               id,
               state: "idle",
               ...idle(),
+              onecli: viaOnecli ? { state: "on", error: null } : null,
               ...(params.get("ready") === "1"
                 ? { paired: true, projects: projects?.length ? [] : [onMachine("acme", "github.com/you/acme")] }
                 : agents(false)),
@@ -365,6 +417,75 @@ function create(): MockBackend {
       await wait(900);
       state.mcp = { ...state.mcp, [client]: true };
       emit();
+    },
+
+    async get_onecli() {
+      await wait(600);
+      return { ...onecli, connected: state.onecli };
+    },
+
+    async sign_in_onecli() {
+      if (onecli.account) throw "OneCLI is signed in already";
+      state.onecliSignIn = ONECLI_SIGN_IN;
+      emit();
+      // the user approves it in the browser, unless it is cancelled first
+      for (let i = 0; i < 40; i++) {
+        await wait(100);
+        if (!state.onecliSignIn) return false;
+      }
+      onecli.account = { email: "sam@acme.com", organization: "Acme", device: null };
+      onecli.vaults = ONECLI_VAULTS.slice(0, 1);
+      onecli.error = null;
+      state.onecliSignIn = null;
+      emit();
+      return true;
+    },
+
+    async cancel_onecli_sign_in() {
+      state.onecliSignIn = null;
+      emit();
+    },
+
+    async sign_out_onecli() {
+      state.onecli = null;
+      onecli.account = null;
+      emit();
+    },
+
+    async open_onecli_vault() {},
+
+    async connect_onecli({ vault }) {
+      const v = vault ? onecli.vaults.find((x) => x.id === vault) : onecli.vaults.length === 1 ? onecli.vaults[0] : undefined;
+      if (!v) throw vault ? "your OneCLI sign-in does not reach that vault" : "choose a vault";
+      await wait(700);
+      state.onecli = { vault: v.id, vaultName: v.name };
+      emit();
+      return state.onecli;
+    },
+
+    async disconnect_onecli() {
+      await wait(500);
+      state.onecli = null;
+      state.machines = state.machines.map((m) => ({ ...m, onecli: null }));
+      emit();
+    },
+
+    async use_onecli({ id }) {
+      find(id);
+      if (!state.onecli) throw "OneCLI is not connected";
+      patch(id, { onecli: { state: "pending", error: null } });
+      await wait(1500);
+      if (!onecli.account) {
+        patch(id, { onecli: { state: "pending", error: "You're signed out of OneCLI." } });
+        throw "You're signed out of OneCLI.";
+      }
+      patch(id, { onecli: { state: "on", error: null } });
+    },
+
+    async leave_onecli({ id }) {
+      find(id);
+      await wait(400);
+      patch(id, { onecli: null });
     },
 
     async update_settings({ settings }) {

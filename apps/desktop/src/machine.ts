@@ -30,7 +30,7 @@ export type Action = {
   solid?: boolean;
 } & (
   | { cmd: "open_machine"; thread?: string }
-  | { cmd: "pair_machine" | "wake_machine" | "sleep_machine" }
+  | { cmd: "pair_machine" | "wake_machine" | "sleep_machine" | "use_onecli" | "leave_onecli" }
   | { cmd: "resize_machine"; size: string }
   /** null = until stopped (auto sleep off), 0 ends it */
   | { cmd: "keep_awake"; minutes: number | null }
@@ -70,6 +70,10 @@ export const ACTIONS = {
   remove: { cmd: "delete_machine", label: "Remove", busy: "Removing…", discard: true },
   del: { cmd: "delete_machine", label: "Delete", busy: "Deleting…", discard: false },
   deleteAnyway: { cmd: "delete_machine", label: "Delete anyway", busy: "Deleting…", discard: true },
+  useOnecli: { cmd: "use_onecli", label: "Use OneCLI", busy: "Connecting…" },
+  newOnecli: { cmd: "use_onecli", label: "Start a new session", busy: "Connecting…" },
+  retryOnecli: { cmd: "use_onecli", label: "Try again", busy: "Connecting…" },
+  leaveOnecli: { cmd: "leave_onecli", label: "Stop using OneCLI", busy: "Stopping…" },
 } satisfies Record<string, Action>;
 
 /** The one obvious thing to do with a machine right now, if any. */

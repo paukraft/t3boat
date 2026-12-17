@@ -240,3 +240,47 @@
 .empty .btn-lg {
   margin-top: 8px;
 }
+.empty .onecli-connect .btn-lg {
+  margin-top: 0;
+}
+
+/* ── onecli: one button until a vault is connected, then one quiet line ── */
+
+.onecli-bar {
+  flex: none;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+}
+.onecli-connect {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.onecli-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: 400 11px var(--font-mono);
+  color: var(--muted);
+  cursor: pointer;
+}
+.onecli-status:hover {
+  color: var(--fg);
+}
+.onecli-status.is-warn {
+  color: var(--danger);
+}
+.onecli-status .icon {
+  flex: none;
+  fill: var(--accent-text);
+}
+.onecli-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -17,6 +17,7 @@ Chat in T3 Code as usual. A message to a sleeping machine wakes it; running work
 - Create, resize and delete machines from the menu bar
 - Add projects the way T3 Code's "Add to another machine" does, `.env` files included
 - Sign Claude Code or Codex in on a machine with their own login
+- Or run Claude and Codex through [OneCLI](https://onecli.sh), so a machine holds a session token instead of your keys
 - T3 Connect, to reach a machine from your phone or browser
 - Cost per machine, today and this month
 - An MCP server, so agents on your computer can manage machines
@@ -56,6 +57,8 @@ Please build and install t3boat (https://github.com/paukraft/t3boat) on my compu
 3. Work in T3 Code as usual. Push or open a PR from the machine.
 
 To let Claude Code or Codex on your computer manage machines, click "Add" next to them in t3boat's settings.
+
+To run Claude and Codex on your machines through [OneCLI](https://onecli.sh) instead of signing them in on each one, install [its CLI](https://onecli.sh/docs/cli/onecli-cli) and click "Connect OneCLI vault" in t3boat. Each new machine then gets an agent session of its own, ended when you delete the machine.
 
 ## Development
 

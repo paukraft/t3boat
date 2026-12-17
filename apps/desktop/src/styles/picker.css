@@ -175,3 +175,20 @@
   padding: 0;
   font: 400 11.5px var(--font-body);
 }
+/* a vault's services count in Settings: opens them in the OneCLI dashboard */
+.vault-services {
+  flex: none;
+  margin-right: 8px;
+  font: 400 11px var(--font-mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.vault-services:hover {
+  color: var(--accent-text);
+}
+.btn-link.vault-services {
+  text-decoration: none;
+}
+.btn-link.vault-services:hover {
+  text-decoration: underline;
+}

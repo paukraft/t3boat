@@ -57,6 +57,14 @@ interface MachineView {
   keepAwakeForever: boolean; // kept awake until stopped: no auto sleep
   waiting: boolean; // an agent there waits on the user: resize applies after it next sleeps
   connect: boolean; // T3 Connect is on: the user's phone or a browser reach it with their T3 account
+  onecli: { state: "on" | "pending" | "ended"; error: string | null } | null;
+                       // null: not on OneCLI, Claude there uses its own sign-in. Otherwise Claude there sends
+                       // its requests through OneCLI with an agent session's token (the row shows a "OneCLI" chip).
+                       // on: a session is attached; pending: none yet, t3boat retries while the machine runs;
+                       // ended: someone ended it in OneCLI, none is started until the user asks → note
+                       // "OneCLI session ended · Start a new one" (use_onecli). error: why the last try to
+                       // attach or extend it failed, in plain words, until one works → note with "Try again"
+                       // (use_onecli). null while creating: the last `detail` step reads "Connecting Claude to OneCLI"
 }
 
 interface UiState {
@@ -74,6 +82,14 @@ interface UiState {
   mcp: { claudeCode: boolean | null; codex: boolean | null };
                                    // t3boat registered as an MCP server in that CLI; null = CLI not installed
                                    // (Settings → "Coding agents" disables its button with a hint)
+  onecli: { vault: string; vaultName: string } | null;
+                                   // the vault OneCLI is connected on; null = not connected → the main screen has
+                                   // "Connect OneCLI vault", and then one line "OneCLI · <vault>" that opens Settings.
+                                   // New machines are put on it, and the others can be (use_onecli)
+  onecliSignIn: { code: string | null } | null;
+                                   // while a OneCLI browser sign-in waits to be confirmed: the code its page
+                                   // must show ("Check that the page shows …"), with
+                                   // Cancel → cancel_onecli_sign_in
 }
 ```
 
@@ -91,12 +107,34 @@ interface MachineDetails {
 }
 ```
 
+### OneCLI
+
+"Connect OneCLI vault" (main screen, and Settings while the tool is signed out) does it in one go: `get_onecli()`; signed out → `sign_in_onecli()`, then `get_onecli()` again; exactly one vault → `connect_onecli({ vault })`. With several vaults or none, or the tool not installed, it ends in Settings, which has the choice, the hint or the install line.
+
+Settings asks `get_onecli()` as it opens, after every OneCLI command, and when `onecliSignIn` goes back to null; it takes about a second, since the user's `onecli` command line tool is asked.
+
+```ts
+interface OnecliView {
+  installed: boolean;         // the onecli command line tool is on this computer; false → the install line
+  account: { email: string | null; organization: string | null; device: string | null } | null;
+                              // who the tool is signed in as; null = signed out → "Sign in to OneCLI". A sign-in
+                              // that only starts sessions has no email, only device (this computer's name in OneCLI)
+  vaults: { id: string; name: string; serviceCount: number }[];
+                              // what that sign-in reaches: one → "Connect · <name>", several → pick one, none → a hint
+  connected: { vault: string; vaultName: string } | null;
+                              // as UiState.onecli. It stays while the tool is signed out or gone: Settings then
+                              // shows it with Disconnect, a note that machines keep their sessions until they
+                              // run out, and the sign-in or the install line
+  error: string | null;       // OneCLI couldn't be asked, in plain words
+}
+```
+
 ## Commands (`invoke(name, args)`), all reject with a string message on failure (Boat's refusals in plain words)
 
 | command | args | notes |
 |---|---|---|
 | `get_state` | – | |
-| `create_machine` | `{ name, size, projects? }` | resolves when done (~1 min); a `creating` row shows progress meanwhile; at the end T3 Code shows its own "Add backend?" dialog. `projects`: `local_projects` ids, added one after another once it is up (progress in `projects`; a failure notifies) |
+| `create_machine` | `{ name, size, projects?, onecli? }` | resolves when done (~1 min); a `creating` row shows progress meanwhile; at the end T3 Code shows its own "Add backend?" dialog. `projects`: `local_projects` ids, added one after another once it is up (progress in `projects`; a failure notifies). `onecli`: only matters while OneCLI is connected; `false` creates it without a session, left out = `true` (New machine has a "Agents through OneCLI" switch then) |
 | `local_projects` | – | → `{ id, title, path, repoKey, icon: string \| null }[]`: this computer's T3 Code projects that have a git remote (what T3's own "Add to another machine" accepts), pinned first then most recent, read from T3 Code's server with t3boat's own session. `icon`: favicon as a `data:` URL, null if none (UI shows a letter tile). A project counts as on a machine when one of its `projects` has the same `repoKey` |
 | `add_project` | `{ id, projectId }` | adds that project the way T3 Code's "Add to another machine" does: `projectClone.start` on the machine (clone over HTTPS from its remote, registered as a T3 project, progress in T3 Code too), then its `.env` files via `projects.writeFile`. Resolves once cloned; not a tracked action, the machine's `projects` show progress. A clone the git host refuses rejects with a pointer to T3 Code's Settings → Source control for that machine |
 | `wake_machine` | `{ id }` | tries again even right after a failed wake |
@@ -112,6 +150,13 @@ interface MachineDetails {
 | `latest_thread` | `{ id }` | → thread id or null: the machine's most recent non-subagent thread; never wakes it. The details footer reads “Open last thread in T3 Code” (“Open T3 Code” if none) and calls `open_machine` with that id |
 | `get_machine_details` | `{ id }` | → `MachineDetails`; should work while asleep (from cache / Boat API, without waking it). Rejection = toast, last data stays |
 | `add_mcp` | `{ client }` | `"claudeCode" \| "codex"`: registers t3boat as an MCP server in that CLI's config so its agents can control t3boat; resolves when done, then `UiState.mcp[client]` is `true` |
+| `get_onecli` | – | → `OnecliView` |
+| `sign_in_onecli` | – | starts OneCLI's browser sign-in and opens its page; `UiState.onecliSignIn` has the code meanwhile. Resolves `true` once the user confirmed there, `false` when cancelled; the CLI gives up after 5 min, then it rejects. Rejects with "OneCLI is signed in already" if it is, and when its page could not be opened |
+| `cancel_onecli_sign_in` | – | gives up the sign-in waiting in the browser (`onecliSignIn`) |
+| `connect_onecli` | `{ vault? }` | `vault`: an id from `OnecliView.vaults`, left out = the only one. → `{ vault, vaultName }`, then `UiState.onecli` |
+| `disconnect_onecli` | – | every machine comes off OneCLI and its session is ended; the CLI stays signed in. UI must confirm first |
+| `use_onecli` | `{ id }` | puts that machine on OneCLI, or starts a new session after its last one was ended there. Wakes it; up to a minute. Details has "onecli" with Use OneCLI, or Start a new session |
+| `leave_onecli` | `{ id }` | takes that machine off OneCLI; its session is ended at once (Details: Stop using OneCLI) |
 | `update_settings` | `{ settings }` | full settings object |
 | `setup_action` | `{ action }` | `"installBoat" \| "signInBoat" \| "installT3" \| "recheck"` |
 | `quit_app` | – | |

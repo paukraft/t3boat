@@ -8,6 +8,7 @@ import { NewMachine } from "./components/NewMachine";
 import { SettingsView } from "./components/SettingsView";
 import { MachineDetails } from "./components/MachineDetails";
 import { SetupView } from "./components/SetupView";
+import { OnecliConnect } from "./components/OnecliConnect";
 import { Costs } from "./components/Costs";
 import { Icon } from "./components/Icons";
 
@@ -92,6 +93,7 @@ function Setup({ state, onError }: { state: UiState; onError: (t: string) => voi
 
 function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "error" | "info") => void }) {
   const [view, setView] = useState<View>("list");
+  const [settingsAt, setSettingsAt] = useState<"onecli" | null>(null); // the section Settings opens scrolled to
   const [pickProject, setPickProject] = useState(false); // details opened to add a project there
   const [hover, setHover] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
@@ -191,9 +193,9 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
 
   const addMcp = (client: McpClient) => call("add_mcp", { client }).catch((e) => toast(errorText(e)));
 
-  const create = (name: string, size: string, projects: string[]) => {
+  const create = (name: string, size: string, projects: string[], onecli: boolean) => {
     setView("list");
-    call("create_machine", { name, size, projects }).catch((e) => toast(errorText(e)));
+    call("create_machine", { name, size, projects, onecli }).catch((e) => toast(errorText(e)));
   };
 
   return (
@@ -205,7 +207,10 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
         onPick={view === "new" ? undefined : pick}
       >
         <Brand />
-        <button className="btn btn-icon btn-on-sea" onClick={() => setView("settings")} aria-label="Settings">
+        <button className="btn btn-icon btn-on-sea" onClick={() => {
+            setSettingsAt(null);
+            setView("settings");
+          }} aria-label="Settings">
           <Icon name="sliders" />
         </button>
       </Ocean>
@@ -219,6 +224,7 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
           pending={pending[machineKey(selected)] ?? null}
           deleteError={deleteErrors[machineKey(selected)] ?? null}
           pickProject={pickProject}
+          onecliConnected={!!state.onecli}
           onAction={(a) => act(selected, a)}
           onLogin={(l) => login(selected, l)}
           onCancelLogin={() => cancelLogin(selected)}
@@ -232,6 +238,7 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
       ) : view === "settings" ? (
         <SettingsView
           state={state}
+          at={settingsAt}
           onSave={(settings) =>
             call("update_settings", { settings }).catch((e) => {
               toast(errorText(e));
@@ -239,6 +246,7 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
             })
           }
           onAddMcp={addMcp}
+          onError={toast}
           onQuit={() => call("quit_app", undefined).catch((e) => toast(errorText(e)))}
           onBack={back}
         />
@@ -254,6 +262,10 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
               <button className="btn btn-solid btn-lg" onClick={() => setView("new")}>
                 <Icon name="plus" /> New machine
               </button>
+              <OnecliConnect state={state} large onSettings={() => {
+                  setSettingsAt("onecli");
+                  setView("settings");
+                }} onError={toast} />
             </div>
           ) : (
             <>
@@ -282,6 +294,12 @@ function Ready({ state, toast }: { state: UiState; toast: (t: string, tone?: "er
                   />
                 ))}
               </ul>
+              <div className="onecli-bar">
+                <OnecliConnect state={state} onSettings={() => {
+                  setSettingsAt("onecli");
+                  setView("settings");
+                }} onError={toast} />
+              </div>
             </>
           )}
         </div>

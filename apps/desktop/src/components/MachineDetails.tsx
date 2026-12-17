@@ -42,6 +42,8 @@ interface Props {
   deleteError: string | null;
   /** opened from the row's "Add a project…" or "Add one": start with the project picker open */
   pickProject: boolean;
+  /** OneCLI is connected: a machine that is not on it can be put on it */
+  onecliConnected: boolean;
   onAction: (a: Action) => void;
   onLogin: (l: LoginAction) => void;
   onCancelLogin: () => void;
@@ -58,6 +60,7 @@ export function MachineDetails({
   pending,
   deleteError,
   pickProject,
+  onecliConnected,
   onAction,
   onLogin,
   onCancelLogin,
@@ -83,6 +86,7 @@ export function MachineDetails({
         <Glance m={m} size={sizeOf(sizes, m.size)} d={d} />
         {gone ? null : <Power m={m} busy={busy} onAction={onAction} />}
         <Agents m={m} busy={busy} onLogin={onLogin} onCancelLogin={onCancelLogin} />
+        {m.onecli || onecliConnected ? <Onecli m={m} busy={busy} onAction={onAction} /> : null}
         <Connect m={m} busy={busy} onLogin={onLogin} onCancelLogin={onCancelLogin} />
         <Projects m={m} pickProject={pickProject} onAddProject={onAddProject} />
         <MachineMore
@@ -341,6 +345,7 @@ function Agents({ m, busy, onLogin, onCancelLogin }: LoginProps) {
             ) : a.signedIn ? (
               <span className="line-ok">
                 <Icon name="check" size={10} /> signed in
+                {a.instanceId === "claudeAgent" && m.onecli?.state === "on" ? " via OneCLI" : null}
               </span>
             ) : a.canSignIn ? (
               <button
@@ -356,6 +361,43 @@ function Agents({ m, busy, onLogin, onCancelLogin }: LoginProps) {
           </li>
         ))}
       </ul>
+    </Section>
+  );
+}
+
+const ONECLI_STATES = { on: "Claude and Codex run through OneCLI", pending: "Connecting", ended: "Session ended in OneCLI" };
+
+/** OneCLI: Claude and Codex there send its requests through it, with a session's token in place of the user's key. */
+function Onecli({ m, busy, onAction }: { m: MachineView; busy: boolean; onAction: (a: Action) => void }) {
+  const on = m.onecli;
+  const action = !on ? ACTIONS.useOnecli : on.state === "ended" ? ACTIONS.newOnecli : ACTIONS.leaveOnecli;
+  return (
+    <Section title="onecli">
+      <ul className="lines">
+        <li className="line">
+          <span className="line-main">{on ? ONECLI_STATES[on.state] : "OneCLI"}</span>
+          <button
+            className={`btn btn-sm ${action === ACTIONS.leaveOnecli ? "btn-quiet" : "btn-outline"}`}
+            disabled={busy || m.state === "missing"}
+            onClick={() => onAction(action)}
+          >
+            {action.label}
+          </button>
+        </li>
+        {on ? null : (
+          <li className="line">
+            <span className="line-main line-dim">Claude with a session token, never your key</span>
+          </li>
+        )}
+      </ul>
+      {on?.error ? (
+        <div className="row-note is-danger" role="alert">
+          <span className="row-note-text">{on.error}</span>
+          <button className="btn btn-link" disabled={busy} onClick={() => onAction(ACTIONS.retryOnecli)}>
+            {ACTIONS.retryOnecli.label}
+          </button>
+        </div>
+      ) : null}
     </Section>
   );
 }

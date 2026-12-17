@@ -97,3 +97,6 @@
   text-decoration-color: var(--blue-300);
   font-weight: 400;
 }
+.btn-link.is-danger {
+  color: var(--danger);
+}

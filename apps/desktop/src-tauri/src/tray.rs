@@ -1,12 +1,12 @@
 //! The tray app: tray icon, the popover window, and the commands the UI calls.
 //! Contract with the UI: docs/ui-contract.md.
 
-use crate::app::{self, App, Costs, MachineState, MachineView, Setup};
+use crate::app::{self, App, Costs, MachineState, MachineView, OnecliView, Setup};
 use crate::boat::Boat;
 use crate::machine::provision::{SizeInfo, SIZES};
 use crate::machine::Event;
 use crate::mcp;
-use crate::store::Settings;
+use crate::store::{OnecliLink, Settings};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,16 @@ struct UiState {
     settings: Settings,
     sizes: &'static [SizeInfo],
     mcp: McpStatus,
+    /// The vault OneCLI is connected on: new machines are put on it.
+    onecli: Option<OnecliLink>,
+    /// While a OneCLI sign-in waits in the browser: the code its page must show.
+    onecli_sign_in: Option<OnecliSignIn>,
+}
+
+/// A OneCLI sign-in that waits in the browser. Its link stays out of the panel: the app opens it.
+#[derive(Clone, Serialize, PartialEq)]
+struct OnecliSignIn {
+    code: Option<String>,
 }
 
 impl Ui {
@@ -111,6 +121,8 @@ impl Ui {
             settings: app.as_ref().map(|a| a.settings()).unwrap_or_default(),
             sizes: SIZES,
             mcp: self.mcp.lock().unwrap().clone(),
+            onecli: app.as_ref().and_then(|a| a.shared.onecli.link()),
+            onecli_sign_in: app.as_ref().and_then(|a| a.onecli_sign_in()).map(|s| OnecliSignIn { code: s.code }),
         }
     }
 }
@@ -413,9 +425,79 @@ fn get_state(ui: State<'_, Ui>) -> UiState {
     ui.state()
 }
 
+/// `onecli`: whether to put it on OneCLI while OneCLI is connected; yes when left out.
 #[tauri::command]
-async fn create_machine(ui: State<'_, Ui>, name: String, size: String, projects: Option<Vec<String>>) -> Res {
-    ui.app()?.create_machine(&name, &size, projects.unwrap_or_default()).await.map(drop).map_err(err)
+async fn create_machine(ui: State<'_, Ui>, name: String, size: String, projects: Option<Vec<String>>, onecli: Option<bool>) -> Res {
+    ui.app()?.create_machine(&name, &size, projects.unwrap_or_default(), onecli).await.map(drop).map_err(err)
+}
+
+/// As `err`, for what asks OneCLI too.
+fn onecli_err(e: anyhow::Error) -> String {
+    tracing::info!("command failed: {e:#}");
+    crate::onecli::plain(&e)
+}
+
+/// OneCLI as Settings shows it: whether its CLI is here and signed in, the vaults it reaches and
+/// the one connected. Asks the CLI, so it takes a moment.
+#[tauri::command]
+async fn get_onecli(ui: State<'_, Ui>) -> Res<OnecliView> {
+    Ok(ui.app()?.onecli().await)
+}
+
+/// Runs OneCLI's browser sign-in and opens its page; resolves true once the user confirmed there
+/// (the CLI waits five minutes), false when cancelled. `UiState.onecliSignIn` has the code that
+/// page must show meanwhile. Fails when the page could not be opened.
+#[tauri::command]
+async fn sign_in_onecli(ui: State<'_, Ui>) -> Res<bool> {
+    ui.app()?.sign_in_onecli().await.map_err(onecli_err)
+}
+
+/// Gives up the OneCLI sign-in that waits in the browser: its command resolves false.
+#[tauri::command]
+fn cancel_onecli_sign_in(ui: State<'_, Ui>) -> Res {
+    ui.app()?.cancel_onecli_sign_in();
+    Ok(())
+}
+
+/// Signs out of OneCLI: disconnects the vault, then signs the CLI out.
+#[tauri::command]
+async fn sign_out_onecli(ui: State<'_, Ui>) -> Res {
+    ui.app()?.sign_out_onecli().await.map_err(onecli_err)
+}
+
+/// Opens a vault's services page in the OneCLI dashboard.
+#[tauri::command]
+async fn open_onecli_vault(ui: State<'_, Ui>, vault: String) -> Res {
+    ui.app()?.open_onecli_vault(&vault).await.map_err(onecli_err)
+}
+
+/// Connects OneCLI on `vault` (its id; none: the only one the sign-in reaches).
+#[tauri::command]
+async fn connect_onecli(handle: AppHandle, ui: State<'_, Ui>, vault: Option<String>) -> Res<OnecliLink> {
+    let link = ui.app()?.connect_onecli(vault.as_deref()).await.map_err(onecli_err)?;
+    emit_state(&handle);
+    Ok(link)
+}
+
+/// Disconnects OneCLI: every machine comes off it, its session ended.
+#[tauri::command]
+async fn disconnect_onecli(handle: AppHandle, ui: State<'_, Ui>) -> Res {
+    ui.app()?.disconnect_onecli().await;
+    emit_state(&handle);
+    Ok(())
+}
+
+/// Puts a machine on OneCLI, or starts a new session after its last was ended there. Wakes it.
+#[tauri::command]
+async fn use_onecli(ui: State<'_, Ui>, id: String) -> Res {
+    ui.app()?.machine(&id).map_err(err)?.use_onecli().await.map_err(onecli_err)
+}
+
+/// Takes a machine off OneCLI: its session is ended at once.
+#[tauri::command]
+async fn leave_onecli(ui: State<'_, Ui>, id: String) -> Res {
+    ui.app()?.machine(&id).map_err(err)?.leave_onecli().await;
+    Ok(())
 }
 
 /// This computer's T3 projects that can go to a machine.
@@ -631,6 +713,15 @@ pub fn run() {
             update_settings,
             setup_action,
             add_mcp,
+            get_onecli,
+            sign_in_onecli,
+            cancel_onecli_sign_in,
+            sign_out_onecli,
+            open_onecli_vault,
+            connect_onecli,
+            disconnect_onecli,
+            use_onecli,
+            leave_onecli,
             quit_app
         ])
         .setup(|app| {

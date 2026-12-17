@@ -30,6 +30,15 @@ export interface MachineView {
   keepAwakeForever: boolean; // kept awake until someone stops it: no auto sleep
   waiting: boolean; // an agent there waits on the user: a resize waits for the next sleep
   connect: boolean; // T3 Connect is on: the user's other devices reach it with their T3 account
+  onecli: MachineOnecli | null; // null: not on OneCLI, Claude there uses its own sign-in
+}
+
+/** A machine on OneCLI: Claude there sends its requests through OneCLI, with a session's token. */
+export interface MachineOnecli {
+  // on: a session is attached; pending: none yet, retried while the machine runs;
+  // ended: someone ended it in OneCLI, none is started until the user asks
+  state: "on" | "pending" | "ended";
+  error: string | null; // why the last try to attach or extend it failed, in plain words, until one works
 }
 
 /** An agent provider on a machine: T3's `instanceId` picks it, its display `name` (the user's to edit) shows it. */
@@ -85,6 +94,22 @@ export interface Size {
 
 export type McpClient = "claudeCode" | "codex";
 
+/** The OneCLI vault machines get their sessions on. */
+export interface OnecliLink {
+  vault: string; // its id
+  vaultName: string;
+}
+
+/** OneCLI as its command line tool on this computer tells it. */
+export interface OnecliView {
+  installed: boolean;
+  // who the tool is signed in as, null when signed out; a sign-in that only starts sessions has just `device`
+  account: { email: string | null; organization: string | null; device: string | null } | null;
+  vaults: { id: string; name: string; serviceCount: number }[]; // what that sign-in reaches
+  connected: OnecliLink | null;
+  error: string | null; // OneCLI couldn't be asked, in plain words
+}
+
 export interface UiState {
   setup: Setup;
   setupBusy: boolean;
@@ -97,6 +122,10 @@ export interface UiState {
   sizes: Size[];
   /** null = that CLI isn't installed */
   mcp: Record<McpClient, boolean | null>;
+  /** the vault OneCLI is connected on: new machines are put on it */
+  onecli: OnecliLink | null;
+  /** while a OneCLI sign-in waits in the browser: the code its page must show */
+  onecliSignIn: { code: string | null } | null;
 }
 
 export interface MachineDetails {
@@ -111,7 +140,8 @@ export type SetupAction = "installBoat" | "signInBoat" | "installT3" | "recheck"
 
 export interface Commands {
   get_state: [undefined, UiState];
-  create_machine: [{ name: string; size: string; projects?: string[] }, void]; // projects: LocalProject ids to add once up
+  // projects: LocalProject ids to add once up; onecli: false keeps it off OneCLI while that is connected
+  create_machine: [{ name: string; size: string; projects?: string[]; onecli?: boolean }, void];
   local_projects: [undefined, LocalProject[]]; // pinned first, then most recent
   add_project: [{ id: string; projectId: string }, void]; // resolves once cloned
   wake_machine: [{ id: string }, void];
@@ -127,6 +157,15 @@ export interface Commands {
   latest_thread: [{ id: string }, string | null]; // thread id
   get_machine_details: [{ id: string }, MachineDetails];
   add_mcp: [{ client: McpClient }, void];
+  get_onecli: [undefined, OnecliView]; // asks the OneCLI command line tool: about a second
+  sign_in_onecli: [undefined, boolean]; // resolves once approved in the browser; false: cancelled
+  cancel_onecli_sign_in: [undefined, void];
+  sign_out_onecli: [undefined, void]; // disconnects first: every machine comes off OneCLI
+  open_onecli_vault: [{ vault: string }, void]; // its services page in the OneCLI dashboard
+  connect_onecli: [{ vault?: string }, OnecliLink]; // vault: an id from `vaults`; left out: the only one
+  disconnect_onecli: [undefined, void]; // every machine comes off OneCLI
+  use_onecli: [{ id: string }, void]; // also starts a new session after one was ended
+  leave_onecli: [{ id: string }, void];
   update_settings: [{ settings: Settings }, void];
   setup_action: [{ action: SetupAction }, void];
   quit_app: [undefined, void];

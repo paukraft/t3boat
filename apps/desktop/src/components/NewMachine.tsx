@@ -8,7 +8,7 @@ import { SubHeader } from "./SubHeader";
 interface Props {
   state: UiState;
   onNameChange: (name: string) => void;
-  onCreate: (name: string, size: string, projects: string[]) => void;
+  onCreate: (name: string, size: string, projects: string[], onecli: boolean) => void;
   onBack: () => void;
 }
 
@@ -20,6 +20,7 @@ export function NewMachine({ state, onNameChange, onCreate, onBack }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const projects = useLocalProjects();
   const [picked, setPicked] = useState<string[]>([]);
+  const [onecli, setOnecli] = useState(true);
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
   useEffect(() => {
@@ -37,7 +38,7 @@ export function NewMachine({ state, onNameChange, onCreate, onBack }: Props) {
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!problem && size) onCreate(name, size, picked);
+    if (!problem && size) onCreate(name, size, picked, onecli);
   };
 
   return (
@@ -123,6 +124,16 @@ export function NewMachine({ state, onNameChange, onCreate, onBack }: Props) {
           </div>
           <span className="hint">Optional · cloned from git once it's up, .env files included</span>
         </fieldset>
+
+        {state.onecli ? (
+          <label className="toggle">
+            <span className="toggle-text">
+              <span className="toggle-name">Agents through OneCLI · {state.onecli.vaultName}</span>
+              <span className="hint">The machine holds a session token, never your key</span>
+            </span>
+            <input type="checkbox" role="switch" className="switch" checked={onecli} onChange={(e) => setOnecli(e.target.checked)} />
+          </label>
+        ) : null}
       </div>
       <div className="view-foot">
         <button type="submit" className="btn btn-solid btn-lg" disabled={!!problem || !size}>

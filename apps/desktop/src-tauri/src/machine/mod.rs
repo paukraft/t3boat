@@ -6,6 +6,7 @@ mod connect;
 mod disk;
 mod link;
 pub mod login;
+pub mod onecli;
 pub mod projects;
 pub mod provision;
 pub mod signin;
@@ -160,6 +161,8 @@ pub struct Shared {
     pub saving: Mutex<HashSet<String>>,
     /// A machine started or stopped: costs and starts moved.
     pub costs_stale: Notify,
+    /// The vault OneCLI is connected to, and the agent sessions given up.
+    pub onecli: crate::onecli::Connection,
 }
 
 impl Shared {
@@ -210,6 +213,8 @@ pub struct MachineRuntime {
     adding: Mutex<Vec<projects::MachineProject>>,
     /// The browser sign-in t3boat runs there.
     login: Mutex<Option<login::Login>>,
+    /// Keeping its OneCLI agent session in step.
+    onecli: onecli::Follow,
 }
 
 impl MachineRuntime {
@@ -238,6 +243,7 @@ impl MachineRuntime {
             projects: Mutex::new(Vec::new()),
             adding: Mutex::new(Vec::new()),
             login: Mutex::new(None),
+            onecli: onecli::Follow::default(),
         };
         if let Some(shell) = shell {
             this.set_projects_from(&shell);
@@ -1176,6 +1182,7 @@ impl MachineRuntime {
                 }
                 // Retries a send that failed during the wake.
                 self.flush_deferred_commands().await;
+                self.follow_onecli(came_up);
                 match self.watchdog_get("/status").await {
                     Ok(s) => {
                         watchdog_failures = 0;
@@ -1367,6 +1374,7 @@ esac
             http: reqwest::Client::new(),
             saving: Mutex::default(),
             costs_stale: Notify::new(),
+            onecli: Default::default(),
         });
         let record = Machine {
             id: "bx_a".into(),
@@ -1387,6 +1395,7 @@ esac
             next_due_at: None,
             connect: false,
             saved_stop: None,
+            onecli: None,
         };
         let machine = Arc::new(MachineRuntime::new(shared, record, dir.join("machine")));
         machine.ensure_awake("a test").await.unwrap();

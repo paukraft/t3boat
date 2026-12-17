@@ -45,6 +45,51 @@ pub struct Machine {
     /// The stop its saved snapshot holds, as this app saved it from the stopped sandbox.
     #[serde(default)]
     pub saved_stop: Option<chrono::DateTime<chrono::Utc>>,
+    /// Set once the machine is put on OneCLI: Claude there runs through a OneCLI agent session.
+    #[serde(default)]
+    pub onecli: Option<OnecliUse>,
+}
+
+/// A machine's use of OneCLI.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OnecliUse {
+    pub wish: OnecliWish,
+    /// The agent session whose settings the machine holds. None before the first is attached,
+    /// and once one is given up.
+    pub session: Option<OnecliSession>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum OnecliWish {
+    /// A session is kept attached.
+    #[default]
+    On,
+    /// Someone ended its session in OneCLI: no other is started until the user asks.
+    Ended,
+    /// To come off OneCLI: its settings are removed when it next runs.
+    Off,
+}
+
+/// A OneCLI agent session. Its token is on the machine alone, never in this file.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnecliSession {
+    pub id: String,
+    /// The vault whose credentials it uses.
+    pub vault: String,
+    /// When it was started or last extended, unix seconds.
+    pub renewed_at: i64,
+}
+
+/// OneCLI is connected: machines put on it get their agent session on this vault.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OnecliLink {
+    pub vault: String,
+    /// As OneCLI named it when it was connected, to show.
+    pub vault_name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -98,6 +143,11 @@ pub struct State {
     pub retired_ports: Vec<u16>,
     /// What to delete on Boat until Boat confirms each gone.
     pub doomed: Vec<Doomed>,
+    /// Set while OneCLI is connected.
+    pub onecli: Option<OnecliLink>,
+    /// OneCLI agent sessions to end until OneCLI confirms each over: a deleted machine's, those
+    /// of machines taken off OneCLI, and one whose start never finished.
+    pub ended_sessions: Vec<String>,
     /// Older state files' sandboxes of creates still running, loaded into `doomed`. Never written:
     /// those go to `doomed` now, with their snapshot.
     #[serde(skip_serializing)]

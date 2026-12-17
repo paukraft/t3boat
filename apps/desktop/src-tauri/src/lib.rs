@@ -2,6 +2,7 @@ pub mod app;
 pub mod boat;
 pub mod machine;
 pub mod mcp;
+pub mod onecli;
 pub mod process;
 pub mod projects;
 pub mod proxy;

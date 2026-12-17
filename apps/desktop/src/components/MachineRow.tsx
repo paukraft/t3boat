@@ -86,6 +86,7 @@ export function MachineRow({
             <span className="row-name">{m.name}</span>
           )}
           <span className="chip">{m.size}</span>
+          {m.onecli ? <span className="chip">OneCLI</span> : null}
         </div>
         <div className="row-detail" title={detail}>
           {detail}
@@ -119,6 +120,21 @@ export function MachineRow({
           <span className="row-note-text">Couldn't wake: {m.wakeError}</span>
           <button className="btn btn-link" disabled={!!pending} onClick={() => onAction(ACTIONS.retry)}>
             {ACTIONS.retry.label}
+          </button>
+        </div>
+      ) : null}
+      {m.onecli?.error ? (
+        <div className="row-note is-danger" role="alert">
+          <span className="row-note-text">{m.onecli.error}</span>
+          <button className="btn btn-link" disabled={!!pending} onClick={() => onAction(ACTIONS.retryOnecli)}>
+            {ACTIONS.retryOnecli.label}
+          </button>
+        </div>
+      ) : m.onecli?.state === "ended" ? (
+        <div className="row-note">
+          <span className="row-note-text">OneCLI session ended</span>
+          <button className="btn btn-link" disabled={!!pending} onClick={() => onAction(ACTIONS.newOnecli)}>
+            Start a new one
           </button>
         </div>
       ) : null}
